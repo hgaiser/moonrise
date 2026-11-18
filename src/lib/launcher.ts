@@ -1,0 +1,239 @@
+/*
+ * Starting a Moonlight stream for a Steam game.
+ *
+ * Game mode only focuses windows of processes Steam started, so we launch
+ * through Steam: one hidden non-Steam shortcut runs the backend's launcher
+ * script, which execs Moonlight. Before every launch the shortcut is set up
+ * for the game: its name ("<Game> (Moonlight)", shown in Steam's menu while
+ * streaming), the game's Steam Input setting, and the target (host address
+ * and app name) in its launch options.
+ *
+ * Since the shortcut is shared, Moonrise remembers which game it streamed
+ * and when (for the page redirect and the "Recent Games" order).
+ */
+import { callable } from "@decky/api";
+import { findModuleExport } from "@decky/ui";
+import { StreamTarget } from "./hosts";
+import { getSetting, putSetting } from "./settings";
+
+/** Steam's launch source for "launched from the library UI". */
+const LAUNCH_SOURCE = 100;
+const SHORTCUT_NAME = "Moonlight (Moonrise)";
+
+const getLauncher = callable<[], string>("get_launcher");
+
+const KEYS = {
+  shortcut: "shortcut",
+  lastLaunched: "lastLaunched",
+  streamedAt: "streamedAt",
+};
+/** Per-game shortcuts from earlier versions (Steam UI localStorage); migrated away. */
+const LEGACY_SHORTCUTS_KEY = "moonrise.shortcuts";
+
+/** App id of the hidden shortcut, if created. */
+const shortcutId = () => getSetting<number | null>(KEYS.shortcut, null);
+/** The Steam game streamed most recently. */
+const lastLaunched = () => getSetting<number | null>(KEYS.lastLaunched, null);
+/** Steam app id -> when it was last streamed (unix seconds). */
+const streamedAt = () => getSetting<Record<string, number>>(KEYS.streamedAt, {});
+
+function base64(text: string): string {
+  let binary = "";
+  for (const byte of new TextEncoder().encode(text)) {
+    binary += String.fromCharCode(byte);
+  }
+  return btoa(binary);
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function waitForOverview(appId: number, timeoutMs = 5000): Promise<any> {
+  for (let waited = 0; waited < timeoutMs; waited += 100) {
+    const overview = appStore.GetAppOverviewByAppID(appId);
+    if (overview) {
+      return overview;
+    }
+    await sleep(100);
+  }
+  return null;
+}
+
+/** Create the hidden shortcut; removes it again on any failure. */
+async function createShortcut(exe: string): Promise<number> {
+  const appId = await SteamClient.Apps.AddShortcut(SHORTCUT_NAME, exe, "", "");
+  if (typeof appId !== "number") {
+    throw new Error("Steam didn't create the shortcut");
+  }
+  try {
+    if (!await waitForOverview(appId)) {
+      throw new Error("the new shortcut didn't show up in Steam");
+    }
+    collectionStore.SetAppsAsHidden([appId], true);
+    return appId;
+  } catch (e) {
+    // Never leave half-made shortcuts behind.
+    SteamClient.Apps.RemoveShortcut(appId);
+    throw e;
+  }
+}
+
+/** The hidden shortcut, created if missing, pointing at the launcher. */
+async function ensureShortcut(): Promise<number> {
+  const exe = await getLauncher();
+  const existing = shortcutId();
+  if (existing !== null && appStore.GetAppOverviewByAppID(existing)) {
+    SteamClient.Apps.SetShortcutExe(existing, `"${exe}"`);
+    return existing;
+  }
+  const created = await createShortcut(exe);
+  putSetting(KEYS.shortcut, created);
+  return created;
+}
+
+/** When each game was last streamed, as [Steam app id, unix seconds]. */
+export function lastStreamTimes(): [number, number][] {
+  return Object.entries(streamedAt()).map(([appId, time]) => [Number(appId), time]);
+}
+
+/** The Steam game a page for this app id should show instead, if any. */
+export function steamAppForShortcut(appId: number): number | null {
+  return appId === shortcutId() ? lastLaunched() : null;
+}
+
+/**
+ * Earlier versions made one shortcut per game. Keep their last-played times
+ * and remove them.
+ */
+export function migrateLegacyShortcuts(): void {
+  let legacy: Record<string, number> = {};
+  try {
+    legacy = JSON.parse(localStorage.getItem(LEGACY_SHORTCUTS_KEY) ?? "{}");
+  } catch {
+    // Nothing to migrate.
+  }
+  const entries = Object.entries(legacy);
+  if (entries.length === 0) {
+    return;
+  }
+  const times = { ...streamedAt() };
+  for (const [steamAppId, id] of entries) {
+    const played = (appStore.GetAppOverviewByAppID(id) as any)?.rt_last_time_locally_played;
+    if (typeof played === "number" && played > (times[steamAppId] ?? 0)) {
+      times[steamAppId] = played;
+    }
+    if (appStore.GetAppOverviewByAppID(id)) {
+      SteamClient.Apps.RemoveShortcut(id);
+    }
+  }
+  putSetting(KEYS.streamedAt, times);
+  localStorage.removeItem(LEGACY_SHORTCUTS_KEY);
+}
+
+/** Shortcut we just launched; Steam navigates to its page as it starts. */
+let pendingLaunch: { shortcutId: number; until: number } | null = null;
+
+/**
+ * True once, if Steam is opening the page of a shortcut we launched in the
+ * last few seconds. The caller then navigates back, so the history doesn't
+ * end up with the game's page twice.
+ */
+export function consumeLaunchNavigation(appId: number): boolean {
+  const match = pendingLaunch !== null && pendingLaunch.shortcutId === appId && Date.now() < pendingLaunch.until;
+  if (match) {
+    pendingLaunch = null;
+  }
+  return match;
+}
+
+/**
+ * Give the shortcut the game's Steam Input setting (Off / Default / On, as
+ * set in the game's controller properties), so streaming behaves like playing
+ * the game itself.
+ */
+function copySteamInputSetting(steamAppId: number, shortcutId: number): void {
+  const setting = appDetailsStore.GetAppDetails(steamAppId)?.eEnableThirdPartyControllerConfiguration;
+  if (setting === undefined) {
+    return;
+  }
+  if (appDetailsStore.GetAppDetails(shortcutId)?.eEnableThirdPartyControllerConfiguration !== setting) {
+    SteamClient.Apps.SetThirdPartyControllerConfiguration(shortcutId, setting);
+  }
+}
+
+/** Steam's game launch manager (internal); tracks launches in progress. */
+interface LaunchManager {
+  AddActiveLaunch(gameId: string, actionId: number): void;
+  RemoveActiveLaunch(gameId: string): void;
+  GetActiveLaunches(): Map<string, number>;
+}
+
+let launchManager: LaunchManager | null | undefined;
+
+function getLaunchManager(): LaunchManager | null {
+  if (launchManager === undefined) {
+    launchManager = findModuleExport((e: any) =>
+      typeof e?.AddActiveLaunch === "function" &&
+      typeof e?.RemoveActiveLaunch === "function" &&
+      typeof e?.GetActiveLaunches === "function") ?? null;
+  }
+  return launchManager ?? null;
+}
+
+/** Action id we register; Steam's own action ids are never 0. */
+const MIRRORED_ACTION_ID = 0;
+
+/**
+ * Show the game's play button in its "launching" state (spinner) while the
+ * hidden shortcut launches. Steam only tracks the shortcut's launch, so we
+ * register the game as launching too, and remove it once Steam is done
+ * launching the shortcut (or never started it).
+ */
+function mirrorLaunchState(steamAppId: number, shortcutGameId: string): void {
+  const manager = getLaunchManager();
+  if (manager === null) {
+    return;
+  }
+  const key = String(steamAppId);
+  manager.AddActiveLaunch(key, MIRRORED_ACTION_ID);
+
+  const started = Date.now();
+  let seen = false;
+  const timer = setInterval(() => {
+    const active = manager.GetActiveLaunches().has(shortcutGameId);
+    seen ||= active;
+    const elapsed = Date.now() - started;
+    if ((seen && !active) || (!seen && elapsed > 5000) || elapsed > 60_000) {
+      clearInterval(timer);
+      // Only remove our own entry, not one from a real launch of the game.
+      if (manager.GetActiveLaunches().get(key) === MIRRORED_ACTION_ID) {
+        manager.RemoveActiveLaunch(key);
+      }
+    }
+  }, 250);
+}
+
+/** Stream a Steam game from a Moonlight host. */
+export async function launchStream(steamAppId: number, gameName: string, target: StreamTarget): Promise<void> {
+  const id = await ensureShortcut();
+  SteamClient.Apps.SetShortcutName(id, `${gameName} (Moonlight)`);
+  copySteamInputSetting(steamAppId, id);
+  SteamClient.Apps.SetAppLaunchOptions(id, [
+    "MOONRISE=1",
+    `MOONRISE_STEAM_APPID=${steamAppId}`,
+    `MOONRISE_HOST=${base64(target.address)}`,
+    `MOONRISE_APP=${base64(target.appName)}`,
+    "%command%",
+  ].join(" "));
+
+  const overview = await waitForOverview(id);
+  if (!overview) {
+    throw new Error("the Moonrise shortcut is missing");
+  }
+
+  putSetting(KEYS.lastLaunched, steamAppId);
+  putSetting(KEYS.streamedAt, { ...streamedAt(), [String(steamAppId)]: Math.floor(Date.now() / 1000) });
+
+  pendingLaunch = { shortcutId: id, until: Date.now() + 10_000 };
+  mirrorLaunchState(steamAppId, overview.m_gameid);
+  SteamClient.Apps.RunGame(overview.m_gameid, "", -1, LAUNCH_SOURCE);
+}

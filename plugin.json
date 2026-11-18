@@ -1,0 +1,11 @@
+{
+  "name": "Moonrise",
+  "author": "Hans Gaiser",
+  "flags": [],
+  "api_version": 1,
+  "publish": {
+    "tags": ["moonlight", "gamestream", "streaming"],
+    "description": "Adds a Moonlight button to the Steam game page of every game your GameStream host (Moonshine, Sunshine, Apollo, ...) can stream.",
+    "image": ""
+  }
+}

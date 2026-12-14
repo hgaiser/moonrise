@@ -1,8 +1,8 @@
-import { ButtonItem, PanelSection, PanelSectionRow, staticClasses } from "@decky/ui";
+import { staticClasses } from "@decky/ui";
 import { definePlugin, toaster } from "@decky/api";
-import { useState, useSyncExternalStore } from "react";
 import { MoonIcon } from "./components/MoonIcon";
-import { getAllHosts, getStreamTargets, refreshHosts, subscribeHosts } from "./lib/hosts";
+import { QuickAccess } from "./components/QuickAccess";
+import { getStreamTargets, refreshHosts } from "./lib/hosts";
 import { launchStream, migrateLegacyShortcuts } from "./lib/launcher";
 import { loadSettings } from "./lib/settings";
 import { syncLocalPlayTimesOnUpdates } from "./lib/recentPlay";
@@ -18,34 +18,6 @@ function refresh(): Promise<void> {
     toaster.toast({ title: "Moonrise", body: "Couldn't load Moonlight hosts.", icon: <MoonIcon /> });
   });
 }
-
-const QuickAccess = () => {
-  const hosts = useSyncExternalStore(subscribeHosts, getAllHosts);
-  const [refreshing, setRefreshing] = useState(false);
-
-  return (
-    <PanelSection title="Hosts">
-      {hosts.length === 0 && <PanelSectionRow>No paired Moonlight hosts found.</PanelSectionRow>}
-      {hosts.map((h) => (
-        <PanelSectionRow key={h.uuid}>
-          {h.name}: {h.online ? "online" : "offline (cached list)"}, {h.apps.length} apps
-        </PanelSectionRow>
-      ))}
-      <PanelSectionRow>
-        <ButtonItem
-          layout="below"
-          disabled={refreshing}
-          onClick={() => {
-            setRefreshing(true);
-            refresh().finally(() => setRefreshing(false));
-          }}
-        >
-          Refresh
-        </ButtonItem>
-      </PanelSectionRow>
-    </PanelSection>
-  );
-};
 
 /**
  * Start one feature. A feature that fails to start (e.g. after a Steam update
@@ -107,7 +79,7 @@ export default definePlugin(() => {
   return {
     name: "Moonrise",
     titleView: <div className={staticClasses.Title}>Moonrise</div>,
-    content: <QuickAccess />,
+    content: <QuickAccess onRefresh={refresh} />,
     icon: <MoonIcon />,
     onDismount() {
       dismounted = true;

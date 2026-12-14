@@ -24,7 +24,7 @@
 import { basicAppDetailsSectionStylerClasses, findInReactTree, Navigation } from "@decky/ui";
 import { routerHook } from "@decky/api";
 import { ReactElement, ReactNode } from "react";
-import { consumeLaunchNavigation, steamAppForShortcut } from "../lib/launcher";
+import { consumeLaunchNavigation, isMoonriseShortcut, steamAppForShortcut } from "../lib/launcher";
 import { isMoonrisePlayButton, MoonrisePlayButton } from "./streamingClients";
 
 const ROUTE = "/library/app/:appid";
@@ -272,6 +272,11 @@ function redirectShortcutPage(overview: any, details: any): [any, any] {
   const shortcutId = Number(overview?.appid);
   const steamAppId = steamAppForShortcut(shortcutId);
   if (steamAppId === null) {
+    if (isMoonriseShortcut(shortcutId) && consumeLaunchNavigation(shortcutId)) {
+      // Streaming a host app without a Steam game: there's no game page to
+      // show, so just go back to where the stream was started from.
+      setTimeout(() => Navigation.NavigateBack(), 0);
+    }
     return [overview, details];
   }
   const steamOverview = appStore.GetAppOverviewByAppID(steamAppId);

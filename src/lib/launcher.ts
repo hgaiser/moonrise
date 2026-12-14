@@ -95,6 +95,11 @@ export function lastStreamTimes(): [number, number][] {
   return Object.entries(streamedAt()).map(([appId, time]) => [Number(appId), time]);
 }
 
+/** Whether this app id is Moonrise's hidden shortcut. */
+export function isMoonriseShortcut(appId: number): boolean {
+  return appId === shortcutId();
+}
+
 /** The Steam game a page for this app id should show instead, if any. */
 export function steamAppForShortcut(appId: number): number | null {
   return appId === shortcutId() ? lastLaunched() : null;
@@ -212,14 +217,25 @@ function mirrorLaunchState(steamAppId: number, shortcutGameId: string): void {
   }, 250);
 }
 
-/** Stream a Steam game from a Moonlight host. */
-export async function launchStream(steamAppId: number, gameName: string, target: StreamTarget): Promise<void> {
+/** Steam Input "use the default setting" (EThirdPartyControllerConfiguration). */
+const STEAM_INPUT_DEFAULT = 1;
+
+/**
+ * Stream an app from a Moonlight host. `steamAppId` is the Steam game it
+ * matches, or null for host apps that aren't in the Steam library.
+ */
+export async function launchStream(steamAppId: number | null, name: string, target: StreamTarget): Promise<void> {
   const id = await ensureShortcut();
-  SteamClient.Apps.SetShortcutName(id, `${gameName} (Moonlight)`);
-  copySteamInputSetting(steamAppId, id);
+  SteamClient.Apps.SetShortcutName(id, `${name} (Moonlight)`);
+  if (steamAppId !== null) {
+    copySteamInputSetting(steamAppId, id);
+  } else {
+    // Don't carry over the previous game's setting.
+    SteamClient.Apps.SetThirdPartyControllerConfiguration(id, STEAM_INPUT_DEFAULT);
+  }
   SteamClient.Apps.SetAppLaunchOptions(id, [
     "MOONRISE=1",
-    `MOONRISE_STEAM_APPID=${steamAppId}`,
+    ...(steamAppId !== null ? [`MOONRISE_STEAM_APPID=${steamAppId}`] : []),
     `MOONRISE_HOST=${base64(target.address)}`,
     `MOONRISE_APP=${base64(target.appName)}`,
     "%command%",
@@ -230,10 +246,15 @@ export async function launchStream(steamAppId: number, gameName: string, target:
     throw new Error("the Moonrise shortcut is missing");
   }
 
+  // null clears it, so the shortcut's page isn't redirected to an old game.
   putSetting(KEYS.lastLaunched, steamAppId);
-  putSetting(KEYS.streamedAt, { ...streamedAt(), [String(steamAppId)]: Math.floor(Date.now() / 1000) });
+  if (steamAppId !== null) {
+    putSetting(KEYS.streamedAt, { ...streamedAt(), [String(steamAppId)]: Math.floor(Date.now() / 1000) });
+  }
 
   pendingLaunch = { shortcutId: id, until: Date.now() + 10_000 };
-  mirrorLaunchState(steamAppId, overview.m_gameid);
+  if (steamAppId !== null) {
+    mirrorLaunchState(steamAppId, overview.m_gameid);
+  }
   SteamClient.Apps.RunGame(overview.m_gameid, "", -1, LAUNCH_SOURCE);
 }

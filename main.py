@@ -11,6 +11,7 @@ Decky's Python (no xml package, for example).
 """
 
 import asyncio
+import base64
 import http.client
 import json
 import os
@@ -204,6 +205,30 @@ def parse_applist(xml: str) -> list[dict[str, Any]]:
     return apps
 
 
+BOXART_CACHE_PATHS = [
+    # Flatpak
+    ".var/app/com.moonlight_stream.Moonlight/cache/Moonlight Game Streaming Project/Moonlight/boxart",
+    # Native
+    ".cache/Moonlight Game Streaming Project/Moonlight/boxart",
+]
+HOST_UUID_PATTERN = re.compile(r"^[0-9a-fA-F-]{1,64}$")
+
+
+def read_boxart(host_uuid: str, app_id: int) -> str | None:
+    """Moonlight's cached box art for a host app, as a data: URL."""
+    # Both values end up in a file path; only accept what Moonlight uses.
+    if not HOST_UUID_PATTERN.match(host_uuid) or not isinstance(app_id, int):
+        return None
+    for rel in BOXART_CACHE_PATHS:
+        path = os.path.join(decky.DECKY_USER_HOME, rel, host_uuid, f"{app_id}.png")
+        try:
+            with open(path, "rb") as f:
+                return "data:image/png;base64," + base64.b64encode(f.read()).decode("ascii")
+        except OSError:
+            continue
+    return None
+
+
 LAUNCHER_NAME = "moonrise-launch"
 # Run by Steam through the hidden per-game shortcuts. It must be a script that
 # execs Moonlight: Steam (gamescope) only tracks and focuses windows of the
@@ -221,10 +246,14 @@ if [ -z "$host" ] || [ -z "$app" ]; then
 \techo "moonrise-launch: MOONRISE_HOST and MOONRISE_APP must be set" >&2
 \texit 1
 fi
+# SDL (Moonlight's stream window) opens Steam's on-screen keyboard when it
+# starts text input under Steam on a Deck, which SDL 2 does by default when
+# it creates a window. Steam's own keyboard (Steam + X) still works.
+export SDL_ENABLE_SCREEN_KEYBOARD=0
 if [ -n "${MOONRISE_MOONLIGHT:-}" ]; then
 \texec "$MOONRISE_MOONLIGHT" stream "$host" "$app"
 fi
-exec flatpak run com.moonlight_stream.Moonlight stream "$host" "$app"
+exec flatpak run --env=SDL_ENABLE_SCREEN_KEYBOARD=0 com.moonlight_stream.Moonlight stream "$host" "$app"
 """
 
 
@@ -299,6 +328,10 @@ class Plugin:
     async def set_setting(self, key: str, value: Any) -> None:
         """Store one setting; None removes it."""
         await self.settings().set(key, value)
+
+    async def get_boxart(self, host_uuid: str, app_id: int) -> str | None:
+        """Moonlight's cached box art for a host app (data: URL), if any."""
+        return await asyncio.to_thread(read_boxart, host_uuid, app_id)
 
     async def get_launcher(self) -> str:
         """Path of the launcher script the hidden shortcuts run."""

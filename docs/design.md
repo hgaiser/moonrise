@@ -1,9 +1,11 @@
 # Moonrise — design
 
-Moonrise is a Decky Loader plugin for the Steam Deck. It reads the app list of
-your GameStream hosts (Moonshine, Sunshine, Apollo, …), matches those apps to
-games in your Steam library, and adds a Moonrise button next to Play on each
-matched game's page. Pressing it streams the game from the host via Moonlight.
+Moonrise is a Decky Loader plugin for the Steam Deck (and Steam's gamepad UI
+on other Linux machines). It reads the app list of your GameStream hosts
+(Moonshine, Sunshine, Apollo, …), matches those apps to games in your Steam
+library, and adds each host that has a game to that game's "Play from" menu.
+Picking it and pressing the big button streams the game from the host via
+Moonlight.
 
 Nothing needs to be installed on the host.
 
@@ -12,36 +14,40 @@ studied for behaviour only, no code is copied or translated from it.
 
 ## Goals
 
-- Button on the Steam game page for every game the host can stream, shown
-  next to Play even when the game is installed locally.
+- A way to stream every game the host can stream from its Steam game page,
+  also when the game is installed locally.
 - Works with any GameStream-compatible host; no host-side companion.
-- Per-game controller configuration.
+- Streaming behaves like playing the game: its Steam Input setting applies,
+  and it counts for "Recent Games".
 - Quality good enough for the Decky plugin store.
 
 ## Non-goals (for now)
 
-- Shortcuts for host apps that don't match a Steam game (planned later).
+- Steam library entries for host apps that don't match a Steam game (they
+  can be streamed from the Quick Access panel).
 - Wake-on-LAN, host power control: Moonlight already sends WoL.
 - Pairing: done once in the Moonlight GUI.
-- Syncing "last played" back to the Steam game.
+- Syncing play time back to the Steam game.
 
 ## Components
 
 ```
 moonrise/
-  plugin.json, package.json        Decky metadata, build (rollup via @decky/rollup)
-  main.py                          Python backend (stdlib only)
-  bin/moonrise-launch              Shell wrapper run by the hidden shortcuts
+  plugin.json, package.json           Decky metadata, build (rollup via @decky/rollup)
+  main.py                             Python backend (stdlib only), incl. the launcher script
+  tests/test_backend.py               Unit tests for the backend's parsers
   src/
-    index.tsx                      Plugin entry, lifecycle
-    patches/gamePage.tsx           Finds Steam's play button on the game page
-    patches/streamingClients.tsx   Moonlight hosts as "Play from" clients
-    components/MoonIcon.tsx        Crescent moon icon (+ stop variant)
-    components/Settings.tsx        Quick-access panel: hosts, sync, overrides
-    lib/hosts.ts                   Hosts from the backend; name matching
-    lib/selection.ts               Selected "Play from" host per game
-    lib/shortcuts.ts               Hidden per-game shortcut management
-    lib/steam.ts                   Thin wrappers around SteamClient.Apps.*
+    index.tsx                         Plugin entry, lifecycle
+    patches/gamePage.tsx              Finds Steam's play button on the game page
+    patches/streamingClients.tsx      Moonlight hosts as "Play from" clients
+    components/QuickAccess.tsx        Quick Access panel: hosts and their apps
+    components/ConfirmStopStream.tsx  "Already streaming" dialog
+    components/MoonIcon.tsx           Crescent moon icon
+    lib/hosts.ts                      Hosts from the backend; name matching
+    lib/selection.ts                  Selected "Play from" host per game
+    lib/launcher.ts                   Hidden shortcut; starting and switching streams
+    lib/recentPlay.ts                 Streamed games in "Recent Games"
+    lib/settings.ts                   Plugin settings, stored by the backend
 ```
 
 ### Backend (`main.py`)
@@ -49,30 +55,33 @@ moonrise/
 - **Hosts**: parse Moonlight's `Moonlight.conf`
   (`~/.var/app/com.moonlight_stream.Moonlight/config/Moonlight Game Streaming Project/`,
   plus the non-Flatpak path) for paired hosts: name, local/manual/remote
-  addresses, and the client certificate + key.
+  addresses, the host's certificate (`srvcert`), and the client certificate
+  + key.
 - **App list**: `GET https://<host>:47984/applist?uniqueid=…&uuid=…` with the
-  client cert (mutual TLS, `ssl` + `http.client`). Pin the host's server cert
-  from `Moonlight.conf` (`srvcert`) instead of disabling verification. Parse
-  XML (`AppTitle`, `ID`). Verified working against Moonshine.
-- **Box art** (later, for unmatched apps): `GET /appasset?appid=<id>&AssetType=2&AssetIdx=0`.
-- Results are cached on disk so the button appears instantly; refreshed in the
-  background on plugin load and on demand.
+  client cert (mutual TLS, `ssl` + `http.client`). The host's certificate is
+  pinned to `srvcert` instead of disabling verification; a host without one
+  is not contacted. Parse XML (`AppTitle`, `ID`). When a host can't be
+  reached, the app list Moonlight cached in its config is used. Refreshed on
+  plugin load, every 10 minutes and on demand.
+- **Quit**: `GET /cancel` the same way, to quit the app the host is running
+  (what Moonlight's "Quit" does).
+- **Box art** for apps without a Steam game: read from Moonlight's box art
+  cache.
+- **Settings**: a JSON file in Decky's settings folder.
+- **Launcher script**: written to the plugin's runtime folder (see Launching).
 - No third-party Python packages.
 
-### Matching (`lib/matcher.ts`)
+### Matching (`lib/hosts.ts`)
 
 Input: host apps (name per host); the Steam library from the client's app
 store (owned apps, installed or not).
 
-1. Manual override (settings) wins.
-2. Exact name match.
-3. Normalized match: lowercase, strip ™ ® ©, unify quotes/dashes, collapse
-   punctuation and whitespace.
-4. No fuzzy matching by default: titles like "Ori and the Blind Forest" and
+1. Normalized name match: lowercase, strip ™ ® © and accents, collapse
+   punctuation and whitespace ("HELLDIVERS™ 2" ~ "Helldivers 2").
+2. No fuzzy matching: titles like "Ori and the Blind Forest" and
    "... : Definitive Edition" both exist and must not collide.
 
-Output: `steamAppId -> [{host, appName}]`. Unmatched host apps are listed in the
-settings panel so the user can assign them manually.
+Output: normalized name -> `[{host, appName}]`, one entry per host.
 
 ### "Play from" menu (`patches/gamePage.tsx`, `patches/streamingClients.tsx`)
 
@@ -107,52 +116,50 @@ To do:
 - The sticky play bar (shown when scrolling down the page) still shows Steam's
   unmodified state.
 - While a Moonrise session for the game is running, the big button should
-  offer to stop it: quit the app on the host (`moonlight quit <host>`) and
-  terminate the hidden shortcut (`SteamClient.Apps.TerminateApp`).
-- Selection is stored in the Steam UI's localStorage; move it to the plugin's
-  settings.
+  offer to stop it (quit the app on the host and terminate the shortcut).
 
-### Launching (`lib/shortcuts.ts`, `bin/moonrise-launch`)
+### Launching (`lib/launcher.ts`, launcher script in `main.py`)
 
 Game mode only focuses windows of processes Steam itself launched, so we
-launch through a Steam shortcut:
+launch through one hidden non-Steam shortcut that runs the launcher script
+`moonrise-launch`, created on first use. Before each launch it's set up for
+the game:
 
-1. On first press for a Steam game, create a non-Steam shortcut
-   `"<Game> (Moonrise)"` whose exe is `bin/moonrise-launch`, and hide it from
-   the library.
-2. Store the target in its launch options, e.g.
-   `MOONRISE_HOST=<host> MOONRISE_APP=<app> MOONRISE_STEAM_APPID=<id> %command%`.
-   Updated before each launch (host or app name may change).
-3. Start it with `SteamClient.Apps.RunGame`.
-4. `moonrise-launch` execs `flatpak run com.moonlight_stream.Moonlight stream "$MOONRISE_HOST" "$MOONRISE_APP"`
-   (or a configured Moonlight binary). It must be a shell script that execs
-   Moonlight; Steam won't focus the window otherwise.
+1. Name: `"<Game> (Moonlight)"`, shown in Steam's menu while streaming.
+2. The game's Steam Input setting (Off / Default / On), so streaming behaves
+   like playing the game itself.
+3. Launch options carry the target, base64-encoded so any name survives
+   Steam's command line:
+   `MOONRISE=1 MOONRISE_STEAM_APPID=<id> MOONRISE_HOST=<b64> MOONRISE_APP=<b64> %command%`.
+4. Start it with `SteamClient.Apps.RunGame`.
 
-One hidden shortcut per game gives each game its own Steam controller layout,
-set via the Steam button while streaming and applied on the next launch.
+The script execs Moonlight's `stream <host> <app>`: the Flatpak if installed,
+else `moonlight` from `PATH`, or `MOONRISE_MOONLIGHT` if set. It must exec
+Moonlight; Steam won't focus the window otherwise.
 
-The plugin tracks its shortcuts by a marker in the launch options
-(`MOONRISE=1`), not by name. Robustness rules:
+- Steam opens the shortcut's page when it starts; that page shows the Steam
+  game's page instead, and the extra history entry is dropped.
+- The game's play button shows Steam's "launching" state while the shortcut
+  starts.
+- **One stream at a time**: since every stream uses the same shortcut,
+  starting the stream that's already running just brings it to the front. A
+  different stream asks first; on confirmation the shortcut is terminated,
+  the app is quit on the host (a host runs one app at a time), and the new
+  stream starts.
+- If the shortcut disappears, it's recreated on the next launch. Per-game
+  shortcuts from earlier versions are migrated away.
 
-- After `AddShortcut`, wait for the app overview, set the name explicitly and
-  verify it; delete the shortcut on any failure so no duplicates are left.
-- If a tracked shortcut disappears, recreate it on the next launch.
-- "Remove all Moonrise shortcuts" in settings (may require a Steam restart).
+### Quick Access panel (`components/QuickAccess.tsx`)
 
-### Settings (`components/Settings.tsx`)
-
-- Hosts found in Moonlight's config, reachable or not, app count, last sync.
-- Sync now.
-- Unmatched host apps, each with "assign to Steam game…" (search the library).
-- Matched apps, with "unlink" / "reassign".
-- Moonlight path (Flatpak by default, custom binary optional).
-
-Settings persist in the plugin's settings dir via the backend.
+- Per host: online status, and its apps as a cover grid. Games in the Steam
+  library open their page; other apps stream directly.
+- Refresh app lists.
 
 ## Open questions
 
 - Host apps that match several Steam apps (e.g. demo + full game): ignored
   for now; first match wins.
+- Manual matching for host apps whose name differs from the Steam game.
 
 ## Milestones
 
@@ -161,6 +168,7 @@ Settings persist in the plugin's settings dir via the backend.
    with the host certificate pinned, Moonlight's cached list as fallback.
 3. ~~**Matching**~~ by normalized name; "Play from" entries only on matched
    games.
-4. **Launching** via hidden per-game shortcut + `moonrise-launch`.
-5. **Settings panel**: sync, overrides, host picker.
-6. Store readiness: README, screenshots, error handling, CI build.
+4. ~~**Launching**~~ via one hidden shortcut + the launcher script.
+5. ~~**Quick Access panel**~~: hosts and their apps.
+6. Store readiness: ~~README, screenshots~~, CI build, testing on SteamOS
+   Stable and Beta.

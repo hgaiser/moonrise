@@ -128,7 +128,11 @@ def read_hosts(config: dict[str, dict[str, str]]) -> list[dict[str, Any]]:
         for kind in ("manual", "local", "remote"):
             address = e.get(f"{kind}address", "")
             if address:
-                port = int(e.get(f"{kind}port") or DEFAULT_HTTP_PORT) or DEFAULT_HTTP_PORT
+                try:
+                    port = int(e.get(f"{kind}port") or DEFAULT_HTTP_PORT) or DEFAULT_HTTP_PORT
+                except ValueError:
+                    # A damaged entry shouldn't hide the host's other addresses.
+                    continue
                 addresses.append({"address": address, "port": port})
 
         apps: dict[str, dict[str, Any]] = {}
@@ -154,6 +158,10 @@ def read_hosts(config: dict[str, dict[str, str]]) -> list[dict[str, Any]]:
 
 def gamestream_get(address: str, port: int, path: str, cert_file: str, key_file: str, server_cert_pem: str) -> str:
     """GET a GameStream HTTPS endpoint, pinning the host's certificate; returns the XML body."""
+    # Without the paired certificate the host can't be verified, so don't
+    # talk to it (for the app list, the cached one is used instead).
+    if not server_cert_pem:
+        raise ssl.SSLError("Moonlight has no stored certificate for this host")
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     # The host's certificate is self-signed and not issued for its address;
     # instead it's compared to the one Moonlight stored when pairing.
@@ -164,10 +172,9 @@ def gamestream_get(address: str, port: int, path: str, cert_file: str, key_file:
     conn = http.client.HTTPSConnection(address, port - HTTPS_PORT_OFFSET, timeout=REQUEST_TIMEOUT, context=context)
     try:
         conn.connect()
-        if server_cert_pem:
-            peer = conn.sock.getpeercert(binary_form=True)
-            if peer != ssl.PEM_cert_to_DER_cert(server_cert_pem):
-                raise ssl.SSLError("host certificate doesn't match the one Moonlight paired with")
+        peer = conn.sock.getpeercert(binary_form=True)
+        if peer != ssl.PEM_cert_to_DER_cert(server_cert_pem):
+            raise ssl.SSLError("host certificate doesn't match the one Moonlight paired with")
         conn.request("GET", f"{path}?uniqueid={CLIENT_UNIQUE_ID}&uuid={uuid.uuid4().hex}")
         response = conn.getresponse()
         body = response.read()

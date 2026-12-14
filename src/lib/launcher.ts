@@ -22,6 +22,7 @@ const LAUNCH_SOURCE = 100;
 const SHORTCUT_NAME = "Moonlight (Moonrise)";
 
 const getLauncher = callable<[], string>("get_launcher");
+const quitApp = callable<[hostUuid: string], void>("quit_app");
 
 const KEYS = {
   shortcut: "shortcut",
@@ -36,7 +37,7 @@ const LEGACY_SHORTCUTS_KEY = "moonrise.shortcuts";
 const shortcutId = () => getSetting<number | null>(KEYS.shortcut, null);
 /** The Steam game streamed most recently. */
 const lastLaunched = () => getSetting<number | null>(KEYS.lastLaunched, null);
-/** Host address and app name the shortcut was last launched with. */
+/** What the shortcut was last launched with (see targetKey). */
 const launchedTarget = () => getSetting<string | null>(KEYS.launchedTarget, null);
 /** Steam app id -> when it was last streamed (unix seconds). */
 const streamedAt = () => getSetting<Record<string, number>>(KEYS.streamedAt, {});
@@ -239,7 +240,17 @@ async function stopShortcut(id: number, gameId: string, timeoutMs = 10_000): Pro
 }
 
 /** Identifies what the shortcut streams, to tell a relaunch from a new stream. */
-const targetKey = (target: StreamTarget) => JSON.stringify([target.address, target.appName]);
+const targetKey = (target: StreamTarget) => JSON.stringify([target.hostUuid, target.address, target.appName]);
+
+/** The host (uuid) and app name of a stored target key, if it has them. */
+function parseTargetKey(key: string | null): { hostUuid: string; appName: string } | null {
+  try {
+    const parsed = JSON.parse(key ?? "null");
+    return Array.isArray(parsed) && parsed.length === 3 ? { hostUuid: parsed[0], appName: parsed[2] } : null;
+  } catch {
+    return null;
+  }
+}
 
 /** Steam Input "use the default setting" (EThirdPartyControllerConfiguration). */
 const STEAM_INPUT_DEFAULT = 1;
@@ -261,10 +272,22 @@ export async function launchStream(steamAppId: number | null, name: string, targ
       SteamClient.Apps.RunGame(running.m_gameid, "", -1, LAUNCH_SOURCE);
       return;
     }
-    if (!await confirmStopStream(running.display_name ?? "Another stream", name)) {
+    const previous = parseTargetKey(launchedTarget());
+    const runningName = previous?.appName ?? String(running.display_name ?? "").replace(/ \(Moonlight\)$/, "");
+    if (!await confirmStopStream(runningName || "Another app", name)) {
       return;
     }
     await stopShortcut(id, running.m_gameid);
+    // Closing Moonlight leaves the app running on the host, and a host runs
+    // one app at a time. Quit it there too, as the user just confirmed.
+    if (previous !== null) {
+      try {
+        await quitApp(previous.hostUuid);
+      } catch (e) {
+        // Moonlight then asks to quit it itself.
+        console.warn("[Moonrise] Couldn't quit the app on the host", e);
+      }
+    }
   }
 
   SteamClient.Apps.SetShortcutName(id, `${name} (Moonlight)`);

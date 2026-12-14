@@ -12,6 +12,7 @@ Decky's Python (no xml package, for example).
 
 import asyncio
 import base64
+import contextlib
 import http.client
 import json
 import os
@@ -19,7 +20,7 @@ import re
 import ssl
 import tempfile
 import uuid
-from typing import Any
+from typing import Any, Iterator
 
 import decky
 
@@ -151,8 +152,8 @@ def read_hosts(config: dict[str, dict[str, str]]) -> list[dict[str, Any]]:
     return hosts
 
 
-def fetch_applist(address: str, port: int, cert_file: str, key_file: str, server_cert_pem: str) -> list[dict[str, Any]]:
-    """Fetch a host's app list over HTTPS, pinning the host's certificate."""
+def gamestream_get(address: str, port: int, path: str, cert_file: str, key_file: str, server_cert_pem: str) -> str:
+    """GET a GameStream HTTPS endpoint, pinning the host's certificate; returns the XML body."""
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     # The host's certificate is self-signed and not issued for its address;
     # instead it's compared to the one Moonlight stored when pairing.
@@ -167,13 +168,34 @@ def fetch_applist(address: str, port: int, cert_file: str, key_file: str, server
             peer = conn.sock.getpeercert(binary_form=True)
             if peer != ssl.PEM_cert_to_DER_cert(server_cert_pem):
                 raise ssl.SSLError("host certificate doesn't match the one Moonlight paired with")
-        conn.request("GET", f"/applist?uniqueid={CLIENT_UNIQUE_ID}&uuid={uuid.uuid4().hex}")
+        conn.request("GET", f"{path}?uniqueid={CLIENT_UNIQUE_ID}&uuid={uuid.uuid4().hex}")
         response = conn.getresponse()
         body = response.read()
     finally:
         conn.close()
+    return body.decode("utf-8", "replace")
 
-    return parse_applist(body.decode("utf-8", "replace"))
+
+def check_status(xml: str) -> None:
+    """Raise if a GameStream response's root status isn't 200."""
+    status = re.search(r'<root[^>]*\bstatus_code="(\d+)"', xml)
+    if status is None or status.group(1) != "200":
+        message = re.search(r'status_message="([^"]*)"', xml)
+        raise RuntimeError(f"host answered with status {status and status.group(1)}: {message and xml_unescape(message.group(1))}")
+
+
+def fetch_applist(address: str, port: int, cert_file: str, key_file: str, server_cert_pem: str) -> list[dict[str, Any]]:
+    """Fetch a host's app list."""
+    return parse_applist(gamestream_get(address, port, "/applist", cert_file, key_file, server_cert_pem))
+
+
+def quit_running_app(address: str, port: int, cert_file: str, key_file: str, server_cert_pem: str) -> None:
+    """Quit the app the host is streaming (what Moonlight's "Quit" does)."""
+    xml = gamestream_get(address, port, "/cancel", cert_file, key_file, server_cert_pem)
+    check_status(xml)
+    cancelled = re.search(r"<cancel>\s*(\d+)\s*</cancel>", xml)
+    if cancelled is None or cancelled.group(1) == "0":
+        raise RuntimeError("host didn't quit the app")
 
 
 XML_ENTITIES = {"amp": "&", "lt": "<", "gt": ">", "quot": '"', "apos": "'"}
@@ -192,10 +214,7 @@ def xml_unescape(text: str) -> str:
 
 def parse_applist(xml: str) -> list[dict[str, Any]]:
     """Parse GameStream's /applist response (a flat, simple XML document)."""
-    status = re.search(r'<root[^>]*\bstatus_code="(\d+)"', xml)
-    if status is None or status.group(1) != "200":
-        message = re.search(r'status_message="([^"]*)"', xml)
-        raise RuntimeError(f"host answered with status {status and status.group(1)}: {message and xml_unescape(message.group(1))}")
+    check_status(xml)
     apps = []
     for block in re.findall(r"<App>(.*?)</App>", xml, re.DOTALL):
         name = re.search(r"<AppTitle>(.*?)</AppTitle>", block, re.DOTALL)
@@ -278,6 +297,22 @@ def install_launcher() -> str:
     return path
 
 
+@contextlib.contextmanager
+def client_identity(general: dict[str, str]) -> Iterator[tuple[str, str] | None]:
+    """Moonlight's client certificate and key as private temporary files, or None if unpaired."""
+    cert, key = general.get("certificate", ""), general.get("key", "")
+    if not cert or not key:
+        yield None
+        return
+    with tempfile.TemporaryDirectory(dir=decky.DECKY_PLUGIN_RUNTIME_DIR) as tmp:
+        cert_file, key_file = os.path.join(tmp, "client.crt"), os.path.join(tmp, "client.key")
+        for file, content in ((cert_file, cert), (key_file, key)):
+            fd = os.open(file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
+                f.write(content)
+        yield cert_file, key_file
+
+
 SETTINGS_FILE = "settings.json"
 
 
@@ -349,25 +384,16 @@ class Plugin:
             return []
 
         config = parse_config(path)
-        general = config.get("General", {})
         hosts = read_hosts(config)
 
-        cert, key = general.get("certificate", ""), general.get("key", "")
-        results = []
-        with tempfile.TemporaryDirectory(dir=decky.DECKY_PLUGIN_RUNTIME_DIR) as tmp:
-            cert_file, key_file = os.path.join(tmp, "client.crt"), os.path.join(tmp, "client.key")
-            for file, content in ((cert_file, cert), (key_file, key)):
-                fd = os.open(file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                with os.fdopen(fd, "w") as f:
-                    f.write(content)
-
+        with client_identity(config.get("General", {})) as identity:
             async def resolve(host: dict[str, Any]) -> dict[str, Any]:
                 errors = []
-                if cert and key:
+                if identity is not None:
                     for a in host["addresses"]:
                         try:
                             apps = await asyncio.to_thread(
-                                fetch_applist, a["address"], a["port"], cert_file, key_file, host["server_cert"])
+                                fetch_applist, a["address"], a["port"], *identity, host["server_cert"])
                             return {"uuid": host["uuid"], "name": host["name"], "address": a["address"],
                                     "online": True, "apps": apps}
                         except Exception as e:  # noqa: BLE001 - any failure means "try the next address"
@@ -379,6 +405,29 @@ class Plugin:
 
             results = await asyncio.gather(*(resolve(h) for h in hosts))
         return list(results)
+
+    async def quit_app(self, host_uuid: str) -> None:
+        """Quit the app a host is running, like Moonlight's "Quit". Raises if that fails."""
+        path = find_config()
+        if path is None:
+            raise RuntimeError("Moonlight config not found")
+        config = parse_config(path)
+        host = next((h for h in read_hosts(config) if h["uuid"] == host_uuid), None)
+        if host is None:
+            raise RuntimeError("host is no longer paired in Moonlight")
+
+        with client_identity(config.get("General", {})) as identity:
+            if identity is None:
+                raise RuntimeError("Moonlight has no client certificate")
+            errors = []
+            for a in host["addresses"]:
+                try:
+                    await asyncio.to_thread(quit_running_app, a["address"], a["port"], *identity, host["server_cert"])
+                    decky.logger.info(f"{host['name']}: quit the running app")
+                    return
+                except Exception as e:  # noqa: BLE001 - any failure means "try the next address"
+                    errors.append(f"{a['address']}: {e}")
+        raise RuntimeError(f"couldn't quit the app on {host['name']} ({'; '.join(errors) or 'no address'})")
 
     async def _main(self):
         self.settings()

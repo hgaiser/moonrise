@@ -5,7 +5,7 @@
   "api_version": 1,
   "publish": {
     "tags": ["moonlight", "gamestream", "streaming"],
-    "description": "Adds a Moonlight button to the Steam game page of every game your GameStream host (Moonshine, Sunshine, Apollo, ...) can stream.",
-    "image": ""
+    "description": "Stream games from your GameStream host (Sunshine, Apollo, Moonshine, ...) with Moonlight, straight from the \"Play from\" menu on each game's Steam page.",
+    "image": "https://raw.githubusercontent.com/hgaiser/moonrise/main/docs/screenshots/game-page.png"
   }
 }

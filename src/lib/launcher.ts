@@ -13,6 +13,7 @@
  */
 import { callable } from "@decky/api";
 import { findModuleExport } from "@decky/ui";
+import { confirmStopStream } from "../components/ConfirmStopStream";
 import { StreamTarget } from "./hosts";
 import { getSetting, putSetting } from "./settings";
 
@@ -26,6 +27,7 @@ const KEYS = {
   shortcut: "shortcut",
   lastLaunched: "lastLaunched",
   streamedAt: "streamedAt",
+  launchedTarget: "launchedTarget",
 };
 /** Per-game shortcuts from earlier versions (Steam UI localStorage); migrated away. */
 const LEGACY_SHORTCUTS_KEY = "moonrise.shortcuts";
@@ -34,6 +36,8 @@ const LEGACY_SHORTCUTS_KEY = "moonrise.shortcuts";
 const shortcutId = () => getSetting<number | null>(KEYS.shortcut, null);
 /** The Steam game streamed most recently. */
 const lastLaunched = () => getSetting<number | null>(KEYS.lastLaunched, null);
+/** Host address and app name the shortcut was last launched with. */
+const launchedTarget = () => getSetting<string | null>(KEYS.launchedTarget, null);
 /** Steam app id -> when it was last streamed (unix seconds). */
 const streamedAt = () => getSetting<Record<string, number>>(KEYS.streamedAt, {});
 
@@ -217,6 +221,26 @@ function mirrorLaunchState(steamAppId: number, shortcutGameId: string): void {
   }, 250);
 }
 
+/** The hidden shortcut's overview, if it's running right now. */
+function runningShortcut(id: number): any {
+  return SteamUIStore.RunningApps.find((app) => app.appid === id);
+}
+
+/** Stop the running shortcut (and so Moonlight) and wait until it's gone. */
+async function stopShortcut(id: number, gameId: string, timeoutMs = 10_000): Promise<void> {
+  SteamClient.Apps.TerminateApp(gameId, false);
+  for (let waited = 0; waited < timeoutMs; waited += 200) {
+    if (!runningShortcut(id)) {
+      return;
+    }
+    await sleep(200);
+  }
+  throw new Error("the running stream didn't stop");
+}
+
+/** Identifies what the shortcut streams, to tell a relaunch from a new stream. */
+const targetKey = (target: StreamTarget) => JSON.stringify([target.address, target.appName]);
+
 /** Steam Input "use the default setting" (EThirdPartyControllerConfiguration). */
 const STEAM_INPUT_DEFAULT = 1;
 
@@ -226,6 +250,23 @@ const STEAM_INPUT_DEFAULT = 1;
  */
 export async function launchStream(steamAppId: number | null, name: string, target: StreamTarget): Promise<void> {
   const id = await ensureShortcut();
+
+  // Only one stream at a time: every stream runs through the same shortcut,
+  // so changing it while it runs would mislabel the running stream, and
+  // RunGame wouldn't start the new one.
+  const running = runningShortcut(id);
+  if (running) {
+    if (launchedTarget() === targetKey(target)) {
+      // Same stream: let Steam bring it back to the front.
+      SteamClient.Apps.RunGame(running.m_gameid, "", -1, LAUNCH_SOURCE);
+      return;
+    }
+    if (!await confirmStopStream(running.display_name ?? "Another stream", name)) {
+      return;
+    }
+    await stopShortcut(id, running.m_gameid);
+  }
+
   SteamClient.Apps.SetShortcutName(id, `${name} (Moonlight)`);
   if (steamAppId !== null) {
     copySteamInputSetting(steamAppId, id);
@@ -248,6 +289,7 @@ export async function launchStream(steamAppId: number | null, name: string, targ
 
   // null clears it, so the shortcut's page isn't redirected to an old game.
   putSetting(KEYS.lastLaunched, steamAppId);
+  putSetting(KEYS.launchedTarget, targetKey(target));
   if (steamAppId !== null) {
     putSetting(KEYS.streamedAt, { ...streamedAt(), [String(steamAppId)]: Math.floor(Date.now() / 1000) });
   }

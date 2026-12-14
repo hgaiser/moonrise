@@ -238,8 +238,8 @@ LAUNCHER_SCRIPT = """#!/bin/sh
 # The shortcut's launch options carry the target, base64-encoded so any app
 # name survives Steam's command line:
 #   MOONRISE_HOST=<base64> MOONRISE_APP=<base64> %command%
-# Optional: MOONRISE_MOONLIGHT=<path> to use a Moonlight binary instead of
-# the Flatpak.
+# Optional: MOONRISE_MOONLIGHT=<path> to use a specific Moonlight binary. By
+# default the Flatpak is used if installed, else `moonlight` from PATH.
 host=$(printf '%s' "${MOONRISE_HOST:-}" | base64 -d) || exit 1
 app=$(printf '%s' "${MOONRISE_APP:-}" | base64 -d) || exit 1
 if [ -z "$host" ] || [ -z "$app" ]; then
@@ -253,7 +253,11 @@ export SDL_ENABLE_SCREEN_KEYBOARD=0
 if [ -n "${MOONRISE_MOONLIGHT:-}" ]; then
 \texec "$MOONRISE_MOONLIGHT" stream "$host" "$app"
 fi
-exec flatpak run --env=SDL_ENABLE_SCREEN_KEYBOARD=0 com.moonlight_stream.Moonlight stream "$host" "$app"
+if command -v flatpak >/dev/null 2>&1 && flatpak info com.moonlight_stream.Moonlight >/dev/null 2>&1; then
+\texec flatpak run --env=SDL_ENABLE_SCREEN_KEYBOARD=0 com.moonlight_stream.Moonlight stream "$host" "$app"
+fi
+# Natively installed Moonlight (e.g. from a distribution's packages).
+exec moonlight stream "$host" "$app"
 """
 
 

@@ -15,7 +15,7 @@ import { callable } from "@decky/api";
 import { findModuleExport } from "@decky/ui";
 import { confirmStopStream } from "../components/ConfirmStopStream";
 import { StreamTarget } from "./hosts";
-import { chosenClient, clientName } from "./client";
+import { chosenClient, ClientId, clientName } from "./client";
 import { getSetting, putSetting } from "./settings";
 
 /** Steam's launch source for "launched from the library UI". */
@@ -241,13 +241,14 @@ async function stopShortcut(id: number, gameId: string, timeoutMs = 10_000): Pro
 }
 
 /** Identifies what the shortcut streams, to tell a relaunch from a new stream. */
-const targetKey = (target: StreamTarget) => JSON.stringify([target.hostUuid, target.address, target.appName]);
+const targetKey = (target: StreamTarget, client: ClientId) =>
+  JSON.stringify([target.hostUuid, target.address, target.appName, client]);
 
 /** The host (uuid) and app name of a stored target key, if it has them. */
 function parseTargetKey(key: string | null): { hostUuid: string; appName: string } | null {
   try {
     const parsed = JSON.parse(key ?? "null");
-    return Array.isArray(parsed) && parsed.length === 3 ? { hostUuid: parsed[0], appName: parsed[2] } : null;
+    return Array.isArray(parsed) && parsed.length >= 3 ? { hostUuid: parsed[0], appName: parsed[2] } : null;
   } catch {
     return null;
   }
@@ -260,7 +261,12 @@ const STEAM_INPUT_DEFAULT = 1;
  * Stream an app from a Moonlight host. `steamAppId` is the Steam game it
  * matches, or null for host apps that aren't in the Steam library.
  */
-export async function launchStream(steamAppId: number | null, name: string, target: StreamTarget): Promise<void> {
+export async function launchStream(
+  steamAppId: number | null,
+  name: string,
+  target: StreamTarget,
+  client: ClientId = chosenClient(),
+): Promise<void> {
   const id = await ensureShortcut();
 
   // Only one stream at a time: every stream runs through the same shortcut,
@@ -268,7 +274,7 @@ export async function launchStream(steamAppId: number | null, name: string, targ
   // RunGame wouldn't start the new one.
   const running = runningShortcut(id);
   if (running) {
-    if (launchedTarget() === targetKey(target)) {
+    if (launchedTarget() === targetKey(target, client)) {
       // Same stream: let Steam bring it back to the front.
       SteamClient.Apps.RunGame(running.m_gameid, "", -1, LAUNCH_SOURCE);
       return;
@@ -291,7 +297,6 @@ export async function launchStream(steamAppId: number | null, name: string, targ
     }
   }
 
-  const client = chosenClient();
   SteamClient.Apps.SetShortcutName(id, `${name} (${clientName(client)})`);
   if (steamAppId !== null) {
     copySteamInputSetting(steamAppId, id);
@@ -315,7 +320,7 @@ export async function launchStream(steamAppId: number | null, name: string, targ
 
   // null clears it, so the shortcut's page isn't redirected to an old game.
   putSetting(KEYS.lastLaunched, steamAppId);
-  putSetting(KEYS.launchedTarget, targetKey(target));
+  putSetting(KEYS.launchedTarget, targetKey(target, client));
   if (steamAppId !== null) {
     putSetting(KEYS.streamedAt, { ...streamedAt(), [String(steamAppId)]: Math.floor(Date.now() / 1000) });
   }

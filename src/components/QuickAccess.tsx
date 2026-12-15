@@ -1,7 +1,7 @@
 import { DialogButton, DropdownItem, Focusable, Navigation, PanelSection, PanelSectionRow } from "@decky/ui";
 import { callable, toaster } from "@decky/api";
 import { FC, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { chosenClient, Client, ClientId, loadInstalledClients, setChosenClient } from "../lib/client";
+import { chosenClient, ClientId, hasBothClients, installedClients, parseEntryKey, refreshClients, setChosenClient, subscribeClients } from "../lib/client";
 import { getAllHosts, Host, normalizeName, subscribeHosts } from "../lib/hosts";
 import { launchStream } from "../lib/launcher";
 import { getSelectedHost, subscribeSelection } from "../lib/selection";
@@ -182,7 +182,7 @@ function keepClearOfStickyHeader(tile: HTMLElement): void {
 const TileGrid: FC<{ host: Host; tiles: Tile[]; onFocus: (tile: Tile) => void }> = ({ host, tiles, onFocus }) => (
   <Focusable className="moonrise-grid">
     {tiles.map((tile) => {
-      const selected = tile.game !== undefined && getSelectedHost(tile.game.appid) === host.uuid;
+      const selected = tile.game !== undefined && parseEntryKey(getSelectedHost(tile.game.appid) ?? "").hostUuid === host.uuid;
       return (
         <Focusable
           key={tile.key}
@@ -306,12 +306,12 @@ const HostSection: FC<{ host: Host; library: Map<string, SteamGame> }> = ({ host
 
 /** Moonlight / Nightjar switch; shown only when both are installed. */
 const ClientPicker: FC = () => {
-  const [clients, setClients] = useState<Client[]>([]);
+  const clients = useSyncExternalStore(subscribeClients, installedClients);
   const [selected, setSelected] = useState<ClientId>(chosenClient);
   useEffect(() => {
-    loadInstalledClients().then(setClients).catch((e) => console.error("[Moonrise] Couldn't list clients", e));
+    refreshClients().catch((e) => console.error("[Moonrise] Couldn't list clients", e));
   }, []);
-  if (!clients.some((c) => c.id === "moonlight") || !clients.some((c) => c.id === "nightjar")) {
+  if (!hasBothClients()) {
     return null;
   }
   return (

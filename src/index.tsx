@@ -2,6 +2,7 @@ import { staticClasses } from "@decky/ui";
 import { definePlugin, toaster } from "@decky/api";
 import { MoonIcon } from "./components/MoonIcon";
 import { QuickAccess } from "./components/QuickAccess";
+import { parseEntryKey, refreshClients } from "./lib/client";
 import { getStreamTargets, refreshHosts } from "./lib/hosts";
 import { launchStream, migrateLegacyShortcuts } from "./lib/launcher";
 import { loadSettings } from "./lib/settings";
@@ -13,6 +14,7 @@ import { interceptClientCalls } from "./patches/streamingClients";
 const REFRESH_INTERVAL_MS = 10 * 60 * 1000;
 
 function refresh(): Promise<void> {
+  refreshClients().catch((e) => console.error("[Moonrise] Failed to list clients", e));
   return refreshHosts().catch((e) => {
     console.error("[Moonrise] Failed to load hosts", e);
     toaster.toast({ title: "Moonrise", body: "Couldn't load Moonlight hosts.", icon: <MoonIcon /> });
@@ -33,7 +35,8 @@ function start(name: string, feature: () => () => void): () => void {
   }
 }
 
-function onStream(appId: number, hostUuid: string): void {
+function onStream(appId: number, entryKey: string): void {
+  const { client, hostUuid } = parseEntryKey(entryKey);
   const name = appStore.GetAppOverviewByAppID(appId)?.display_name ?? String(appId);
   const target = getStreamTargets(name).find((t) => t.hostUuid === hostUuid);
   const fail = (reason: string) =>
@@ -42,7 +45,7 @@ function onStream(appId: number, hostUuid: string): void {
     fail("the host no longer has this game");
     return;
   }
-  launchStream(appId, name, target).catch((e) => {
+  launchStream(appId, name, target, client).catch((e) => {
     console.error("[Moonrise] Launch failed", e);
     fail(e instanceof Error ? e.message : String(e));
   });

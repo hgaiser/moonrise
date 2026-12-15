@@ -21,8 +21,38 @@ const getClients = callable<[], Client[]>("get_clients");
 
 const KEY = "client";
 
-/** The installed clients. */
-export const loadInstalledClients = () => getClients();
+let installed: Client[] = [];
+const listeners = new Set<() => void>();
+
+/** Look up the installed clients (the backend checks again each time). */
+export async function refreshClients(): Promise<void> {
+  installed = await getClients();
+  listeners.forEach((l) => l());
+}
+
+/** The installed clients, as of the last refresh. */
+export const installedClients = () => installed;
+
+export function subscribeClients(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export const hasBothClients = () => installed.some((c) => c.id === "moonlight") && installed.some((c) => c.id === "nightjar");
+
+/**
+ * A "Play from" entry's key: the host's uuid for Moonlight (as stored by
+ * earlier versions), "nightjar:<uuid>" for Nightjar.
+ */
+export const entryKey = (client: ClientId, hostUuid: string) => client === "nightjar" ? `nightjar:${hostUuid}` : hostUuid;
+
+export function parseEntryKey(key: string): { client: ClientId; hostUuid: string } {
+  return key.startsWith("nightjar:")
+    ? { client: "nightjar", hostUuid: key.slice("nightjar:".length) }
+    : { client: "moonlight", hostUuid: key };
+}
 
 /** The chosen client; Moonlight unless Nightjar was picked. */
 export function chosenClient(): ClientId {

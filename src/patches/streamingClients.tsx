@@ -14,6 +14,7 @@
  *  - StreamGame: pressing the big button with our entry selected.
  */
 import { forwardRef, useMemo, useSyncExternalStore } from "react";
+import { ClientId, clientName, entryKey, hasBothClients, installedClients, subscribeClients } from "../lib/client";
 import { getStreamTargets, StreamTarget, subscribeHosts } from "../lib/hosts";
 import { getSelectedHost, setSelectedHost, subscribeSelection } from "../lib/selection";
 
@@ -26,20 +27,21 @@ const CLIENT_ID_PREFIX = "moonrise:";
  */
 const DISPLAY_STATUS_READY_TO_STREAM = 11;
 
-export function clientIdFor(hostUuid: string): string {
-  return CLIENT_ID_PREFIX + hostUuid;
+export function clientIdFor(key: string): string {
+  return CLIENT_ID_PREFIX + key;
 }
 
+/** The entry key (see entryKey) a Steam client id carries, if it's ours. */
 export function hostFromClientId(clientId: unknown): string | null {
   return typeof clientId === "string" && clientId.startsWith(CLIENT_ID_PREFIX)
     ? clientId.slice(CLIENT_ID_PREFIX.length)
     : null;
 }
 
-function makeClient(target: StreamTarget) {
+function makeClient(target: StreamTarget, client: ClientId) {
   return {
-    clientid: clientIdFor(target.hostUuid),
-    client_name: `${target.hostName} (Moonlight)`,
+    clientid: clientIdFor(entryKey(client, target.hostUuid)),
+    client_name: `${target.hostName} (${clientName(client)})`,
     display_status: DISPLAY_STATUS_READY_TO_STREAM,
     status_percentage: 100,
     installed: true,
@@ -48,8 +50,10 @@ function makeClient(target: StreamTarget) {
 }
 
 function proxyOverview(overview: any, targets: StreamTarget[], selectedHost: string | undefined): any {
-  const clients = targets.map(makeClient);
-  const selectedId = selectedHost !== undefined && targets.some((t) => t.hostUuid === selectedHost)
+  // One entry per host, or per host and client when both are installed.
+  const kinds: ClientId[] = hasBothClients() ? ["moonlight", "nightjar"] : ["moonlight"];
+  const clients = targets.flatMap((t) => kinds.map((k) => makeClient(t, k)));
+  const selectedId = selectedHost !== undefined && clients.some((c) => c.clientid === clientIdFor(selectedHost))
     ? clientIdFor(selectedHost)
     : null;
 
@@ -82,10 +86,11 @@ export const MoonrisePlayButton = forwardRef<unknown, Props>(function MoonrisePl
   const name: string = overview.display_name;
   const selected = useSyncExternalStore(subscribeSelection, () => getSelectedHost(appId));
   const targets = useSyncExternalStore(subscribeHosts, () => getStreamTargets(name));
+  const clients = useSyncExternalStore(subscribeClients, installedClients);
 
   const view = useMemo(
     () => (targets.length > 0 ? proxyOverview(overview, targets, selected) : overview),
-    [overview, targets, selected],
+    [overview, targets, selected, clients],
   );
 
   return <Inner {...rest} overview={view} ref={ref} />;
@@ -103,7 +108,7 @@ export function isMoonrisePlayButton(type: unknown): boolean {
  * Intercept Steam's client selection and stream calls for our clients.
  * Returns a function that restores the originals.
  */
-export function interceptClientCalls(onStream: (appId: number, hostUuid: string) => void): () => void {
+export function interceptClientCalls(onStream: (appId: number, entryKey: string) => void): () => void {
   const apps = SteamClient.Apps as any;
   const originalSelect = apps.SetStreamingClientForApp;
   const originalStream = apps.StreamGame;

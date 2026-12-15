@@ -17,6 +17,7 @@ import http.client
 import json
 import os
 import re
+import shutil
 import ssl
 import tempfile
 import uuid
@@ -266,6 +267,9 @@ LAUNCHER_SCRIPT = """#!/bin/sh
 #   MOONRISE_HOST=<base64> MOONRISE_APP=<base64> %command%
 # Optional: MOONRISE_MOONLIGHT=<path> to use a specific Moonlight binary. By
 # default the Flatpak is used if installed, else `moonlight` from PATH.
+# MOONRISE_CLIENT=nightjar (set from Moonrise's client setting) streams with
+# Nightjar instead, if it's installed: Flatpak first, else `nightjar` from PATH.
+# Nightjar pairs separately from Moonlight, and selects the host by name or uuid.
 host=$(printf '%s' "${MOONRISE_HOST:-}" | base64 -d) || exit 1
 app=$(printf '%s' "${MOONRISE_APP:-}" | base64 -d) || exit 1
 if [ -z "$host" ] || [ -z "$app" ]; then
@@ -276,6 +280,17 @@ fi
 # starts text input under Steam on a Deck, which SDL 2 does by default when
 # it creates a window. Steam's own keyboard (Steam + X) still works.
 export SDL_ENABLE_SCREEN_KEYBOARD=0
+if [ "${MOONRISE_CLIENT:-}" = nightjar ]; then
+\thost_id=$(printf '%s' "${MOONRISE_HOST_ID:-}" | base64 -d 2>/dev/null)
+\t[ -n "$host_id" ] || host_id=$host
+\tif command -v flatpak >/dev/null 2>&1 && flatpak info io.github.ramazankara.nightjar >/dev/null 2>&1; then
+\t\texec flatpak run --env=SDL_ENABLE_SCREEN_KEYBOARD=0 io.github.ramazankara.nightjar --host "$host_id" --app "$app"
+\tfi
+\tif command -v nightjar >/dev/null 2>&1; then
+\t\texec nightjar --host "$host_id" --app "$app"
+\tfi
+\techo "moonrise-launch: Nightjar isn't installed, using Moonlight" >&2
+fi
 if [ -n "${MOONRISE_MOONLIGHT:-}" ]; then
 \texec "$MOONRISE_MOONLIGHT" stream "$host" "$app"
 fi
@@ -285,6 +300,25 @@ fi
 # Natively installed Moonlight (e.g. from a distribution's packages).
 exec moonlight stream "$host" "$app"
 """
+
+
+CLIENTS = {
+    "moonlight": ("Moonlight", "com.moonlight_stream.Moonlight", "moonlight"),
+    "nightjar": ("Nightjar", "io.github.ramazankara.nightjar", "nightjar"),
+}
+
+
+def installed_clients() -> list[dict[str, str]]:
+    """The streaming clients found (Flatpak, user or system, or on the PATH)."""
+    found = []
+    for client_id, (name, app_id, binary) in CLIENTS.items():
+        flatpak_dirs = [
+            os.path.join(decky.DECKY_USER_HOME, ".local/share/flatpak/app", app_id),
+            os.path.join("/var/lib/flatpak/app", app_id),
+        ]
+        if any(os.path.isdir(d) for d in flatpak_dirs) or shutil.which(binary):
+            found.append({"id": client_id, "name": name})
+    return found
 
 
 def install_launcher() -> str:
@@ -378,6 +412,10 @@ class Plugin:
     async def get_boxart(self, host_uuid: str, app_id: int) -> str | None:
         """Moonlight's cached box art for a host app (data: URL), if any."""
         return await asyncio.to_thread(read_boxart, host_uuid, app_id)
+
+    async def get_clients(self) -> list[dict[str, str]]:
+        """Installed streaming clients: [{id, name}]."""
+        return await asyncio.to_thread(installed_clients)
 
     async def get_launcher(self) -> str:
         """Path of the launcher script the hidden shortcuts run."""

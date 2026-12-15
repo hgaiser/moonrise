@@ -1,6 +1,7 @@
-import { DialogButton, Focusable, Navigation, PanelSection, PanelSectionRow } from "@decky/ui";
+import { DialogButton, DropdownItem, Focusable, Navigation, PanelSection, PanelSectionRow } from "@decky/ui";
 import { callable, toaster } from "@decky/api";
 import { FC, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { chosenClient, Client, ClientId, loadInstalledClients, setChosenClient } from "../lib/client";
 import { getAllHosts, Host, normalizeName, subscribeHosts } from "../lib/hosts";
 import { launchStream } from "../lib/launcher";
 import { getSelectedHost, subscribeSelection } from "../lib/selection";
@@ -303,6 +304,34 @@ const HostSection: FC<{ host: Host; library: Map<string, SteamGame> }> = ({ host
   );
 };
 
+/** Moonlight / Nightjar switch; shown only when both are installed. */
+const ClientPicker: FC = () => {
+  const [clients, setClients] = useState<Client[]>([]);
+  const [selected, setSelected] = useState<ClientId>(chosenClient);
+  useEffect(() => {
+    loadInstalledClients().then(setClients).catch((e) => console.error("[Moonrise] Couldn't list clients", e));
+  }, []);
+  if (!clients.some((c) => c.id === "moonlight") || !clients.some((c) => c.id === "nightjar")) {
+    return null;
+  }
+  return (
+    <PanelSection title="Streaming client">
+      <PanelSectionRow>
+        <DropdownItem
+          label="Stream with"
+          description="Nightjar pairs separately from Moonlight: pair each host in Nightjar too."
+          rgOptions={clients.map((c) => ({ data: c.id, label: c.name }))}
+          selectedOption={selected}
+          onChange={(option) => {
+            setSelected(option.data);
+            setChosenClient(option.data);
+          }}
+        />
+      </PanelSectionRow>
+    </PanelSection>
+  );
+};
+
 export const QuickAccess: FC<{ onRefresh: () => Promise<void> }> = ({ onRefresh }) => {
   const hosts = useSyncExternalStore(subscribeHosts, getAllHosts);
   const [refreshing, setRefreshing] = useState(false);
@@ -317,6 +346,7 @@ export const QuickAccess: FC<{ onRefresh: () => Promise<void> }> = ({ onRefresh 
           <PanelSectionRow>No paired Moonlight hosts found. Pair a host in Moonlight first.</PanelSectionRow>
         </PanelSection>
       )}
+      <ClientPicker />
       {hosts.map((host) => <HostSection key={host.uuid} host={host} library={library} />)}
       <PanelSection>
         <PanelSectionRow>

@@ -41,6 +41,14 @@ Play hosts. Pick it and the big button becomes **Stream from &lt;host&gt; (Moonl
 - At least one host paired in Moonlight. Pairing is done once in the Moonlight
   app; Moonrise doesn't pair itself.
 
+## Moonlight or Nightjar
+
+If [Nightjar](https://github.com/RamazanKara/nightjar) is installed next to
+Moonlight, the Quick Access panel shows a **Stream with** option to switch
+between them. Nightjar pairs separately from Moonlight, so pair each host in
+Nightjar too; Moonrise still reads the host list from Moonlight's pairing and
+tells Nightjar which host to use by its uuid.
+
 ## Matching
 
 Host apps are matched to Steam games by name, ignoring case, accents, ™/®/© and

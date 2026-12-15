@@ -107,5 +107,18 @@ class CancelTest(unittest.TestCase):
             main.check_status("not xml")
 
 
+class InstalledClientsTest(unittest.TestCase):
+    def test_finds_user_flatpak(self):
+        with tempfile.TemporaryDirectory() as home:
+            os.makedirs(os.path.join(home, ".local/share/flatpak/app/io.github.ramazankara.nightjar"))
+            old = main.decky.DECKY_USER_HOME
+            main.decky.DECKY_USER_HOME = home
+            try:
+                ids = [c["id"] for c in main.installed_clients()]
+            finally:
+                main.decky.DECKY_USER_HOME = old
+        self.assertIn("nightjar", ids)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -15,6 +15,7 @@ import { callable } from "@decky/api";
 import { findModuleExport } from "@decky/ui";
 import { confirmStopStream } from "../components/ConfirmStopStream";
 import { StreamTarget } from "./hosts";
+import { chosenClient, clientName } from "./client";
 import { getSetting, putSetting } from "./settings";
 
 /** Steam's launch source for "launched from the library UI". */
@@ -273,7 +274,7 @@ export async function launchStream(steamAppId: number | null, name: string, targ
       return;
     }
     const previous = parseTargetKey(launchedTarget());
-    const runningName = previous?.appName ?? String(running.display_name ?? "").replace(/ \(Moonlight\)$/, "");
+    const runningName = previous?.appName ?? String(running.display_name ?? "").replace(/ \((Moonlight|Nightjar)\)$/, "");
     if (!await confirmStopStream(runningName || "Another app", name)) {
       return;
     }
@@ -290,7 +291,8 @@ export async function launchStream(steamAppId: number | null, name: string, targ
     }
   }
 
-  SteamClient.Apps.SetShortcutName(id, `${name} (Moonlight)`);
+  const client = chosenClient();
+  SteamClient.Apps.SetShortcutName(id, `${name} (${clientName(client)})`);
   if (steamAppId !== null) {
     copySteamInputSetting(steamAppId, id);
   } else {
@@ -302,6 +304,7 @@ export async function launchStream(steamAppId: number | null, name: string, targ
     ...(steamAppId !== null ? [`MOONRISE_STEAM_APPID=${steamAppId}`] : []),
     `MOONRISE_HOST=${base64(target.address)}`,
     `MOONRISE_APP=${base64(target.appName)}`,
+    ...(client === "nightjar" ? ["MOONRISE_CLIENT=nightjar", `MOONRISE_HOST_ID=${base64(target.hostUuid)}`] : []),
     "%command%",
   ].join(" "));
 
